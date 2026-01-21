@@ -1,12 +1,19 @@
 {
-  "name": "comment-generator",
+  "name": "intelligent-comment-system",
+  "productName": "智能评语系统",
+  "version": "1.0.0",
+  "description": "基于 AI 的智能学生评语生成系统",
+  "author": "智能评语系统开发团队",
   "private": true,
-  "version": "0.0.0",
+  "main": "dist-electron/main.js",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "build": "vite build && electron-builder",
+    "build:mac": "vite build && electron-builder --mac",
+    "build:win": "vite build && electron-builder --win",
+    "preview": "vite preview",
+    "electron:dev": "vite"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.1.18",
@@ -21,10 +28,41 @@
     "@vitejs/plugin-vue": "^6.0.1",
     "@vue/tsconfig": "^0.8.1",
     "autoprefixer": "^10.4.23",
+    "electron": "^40.0.0",
+    "electron-builder": "^26.4.0",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.0",
     "typescript": "~5.9.3",
     "vite": "^7.2.4",
+    "vite-plugin-electron": "^0.29.0",
+    "vite-plugin-electron-renderer": "^0.14.6",
     "vue-tsc": "^3.1.4"
+  },
+  "build": {
+    "appId": "com.intelligentcomment.app",
+    "productName": "智能评语系统",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.education",
+      "target": ["dmg", "zip"],
+      "artifactName": "${productName}-${version}-mac.${ext}"
+    },
+    "win": {
+      "target": ["nsis", "zip"],
+      "artifactName": "${productName}-${version}-win.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "智能评语系统"
+    }
   }
 }

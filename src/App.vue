@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { Plus, Trash2, FileDown, FileUp, Printer, X, RefreshCw, Sparkles, Info, Settings, ChevronDown, ChevronUp } from 'lucide-vue-next'
+import { ref, computed, watch, onMounted } from 'vue'
+import { Plus, Trash2, FileDown, FileUp, Printer, X, RefreshCw, Sparkles, Info, Settings, ChevronDown, ChevronUp, LogOut } from 'lucide-vue-next'
 import * as XLSX from 'xlsx'
 import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
+import LoginView from './components/LoginView.vue'
+import { allPrompts, defaultPrompt, renderPrompt } from './config/prompts'
+import { generateComment, checkQuota } from './utils/api'
+import { RequestQueue } from './utils/requestQueue'
+import { getActivation, getActivationCode, updateQuota as updateLocalQuota, clearActivation, isActivated as checkActivated } from './utils/activation'
 
 type SchoolStage = 'kindergarten' | 'primary' | 'middle'
 
@@ -89,6 +94,10 @@ const defaultTagsConfig = {
   primary: ['认真', '积极', '勤奋', '善良', '负责', '团结', '自律', '进步', '主动', '热心'],
   middle: ['自律', '踏实', '刻苦', '上进', '独立', '钻研', '坚持', '优秀', '诚实', '稳重']
 }
+
+// ========== 登录状态管理 ==========
+const isActivated = ref(false) // 是否已激活
+const activationCode = ref('') // 当前激活码
 
 const schoolStage = ref<SchoolStage>('primary')
 const wordCount = ref(100)
@@ -214,7 +223,56 @@ const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info')
   }, 3000)
 }
 
-const quota = ref(1200)
+const quota = ref(0) // 剩余额度（将从服务器同步）
+
+// ========== 初始化和登录相关函数 ==========
+
+// 页面加载时检查登录状态
+onMounted(() => {
+  const activation = getActivation()
+  if (activation) {
+    isActivated.value = true
+    activationCode.value = activation.activationCode
+    quota.value = activation.remainingQuota
+
+    // 异步同步服务器额度
+    syncQuotaFromServer()
+  }
+})
+
+// 从服务器同步额度
+const syncQuotaFromServer = async () => {
+  const code = getActivationCode()
+  if (!code) return
+
+  try {
+    const result = await checkQuota(code)
+    quota.value = result.remainingQuota
+    updateLocalQuota(result.remainingQuota)
+  } catch (error) {
+    console.error('同步额度失败:', error)
+  }
+}
+
+// 处理激活成功
+const handleActivated = (remainingQuota: number) => {
+  const activation = getActivation()
+  if (activation) {
+    isActivated.value = true
+    activationCode.value = activation.activationCode
+    quota.value = remainingQuota
+    showToast(`激活成功！剩余额度：${remainingQuota} 次`, 'success')
+  }
+}
+
+// 退出登录
+const handleLogout = () => {
+  clearActivation()
+  isActivated.value = false
+  activationCode.value = ''
+  quota.value = 0
+  showToast('已退出登录', 'info')
+}
 
 // 计算当前学段的可用风格
 const availableStyles = computed(() => styleConfigs[schoolStage.value])
@@ -295,39 +353,60 @@ const generateSingleComment = async (student: Student) => {
     return
   }
 
-  student.hasError = false
-  student.isGenerating = true
-  // 模拟 API 调用
-  await new Promise(resolve => setTimeout(resolve, 2000))
-
-  const genderText = student.gender === '男' ? '他' : '她'
-  student.comment = generateCommentByStyle(student, genderText)
-  student.isGenerating = false
-}
-
-// 根据不同风格生成评语
-const generateCommentByStyle = (student: Student, genderText: string): string => {
-  const { name, tags, style } = student
-
-  // 风格特定的评语模板
-  const styleTemplates = {
-    // 幼儿园风格
-    'lively-horse': `${name}是一个${tags.join('、')}的孩子，就像一匹活泼可爱的小马驹。${genderText}在幼儿园里总是充满活力，和小伙伴们相处得很愉快。${genderText}喜欢参加各种游戏活动，想象力丰富，动手能力也很强。希望${name}在新的学期里继续保持这份活力，快乐成长！`,
-    'warm-gentle': `${name}是一个${tags.join('、')}的孩子，性格温柔可爱。${genderText}在幼儿园里表现得非常懂事，老师和小朋友们都很喜欢${genderText}。${genderText}对待学习认真专注，遇到问题会主动寻求帮助。希望${name}继续保持这份纯真和善良，在幼儿园里度过美好的时光！`,
-    'detail-narrative': `${name}是一个${tags.join('、')}的孩子。记得有一次，${genderText}在手工课上认真地制作了一个漂亮的卡片，送给了生病的小朋友，让大家都很感动。${genderText}在课堂上积极参与互动，回答问题时声音洪亮。希望${name}继续努力，争取更大的进步！`,
-
-    // 小学风格
-    'dragon-horse': `${name}是一个${tags.join('、')}的孩子，展现出了龙马精神。${genderText}在学习上积极主动，课堂上发言踊跃，作业完成得认真仔细。${genderText}在班级里乐于助人，是老师的好帮手。希望${name}继续发扬一马当先的精神，在学习和生活中取得更大的成就！`,
-    'enthusiastic': `${name}是一个${tags.join('、')}的孩子，充满了学习热情。${genderText}在课堂上总是积极举手发言，思维敏捷，接受新知识的能力很强。${genderText}和同学相处融洽，集体荣誉感强。希望${name}继续保持这份热情，勇敢地追求自己的梦想！`,
-    'poetic': `${name}是一个${tags.join('、')}的孩子，就像春天里的花朵一样绽放。${genderText}在学习上认真刻苦，成绩优秀，尤其是在语文方面表现出色。${genderText}的作文充满了诗意，常常受到老师的表扬。希望${name}继续努力，用知识装扮自己的人生！`,
-
-    // 初中风格
-    'galloping': `${name}是一个${tags.join('、')}的孩子，以梦为马，不负韶华。${genderText}在学习上目标明确，刻苦努力，成绩一直保持在班级前列。${genderText}具有很强的自我管理能力，能够合理安排学习和生活。希望${name}继续策马扬鞭，在青春的赛道上全力奔跑！`,
-    'friendly-mentor': `${name}是一个${tags.join('、')}的孩子，性格开朗，待人真诚。${genderText}在学习上有自己的见解，能够独立思考问题。${genderText}和同学之间相处得很好，经常帮助有困难的同学。希望${name}继续保持这份真诚和善良，成为更好的自己！`,
-    'rigorous': `${name}是一个${tags.join('、')}的孩子，学习态度严谨认真。${genderText}在学习上刻苦努力，基础知识扎实，思维逻辑性强。${genderText}对待作业一丝不苟，遇到问题会深入钻研。希望${name}继续保持这份严谨的学风，在学习上取得更大的突破！`
+  // 检查额度是否足够
+  if (quota.value <= 0) {
+    showToast('剩余额度不足，无法生成评语', 'error')
+    return
   }
 
-  return styleTemplates[style as keyof typeof styleTemplates] || `${name}是一个${tags.join('、')}的孩子。在本学期中，${genderText}表现出色，值得表扬。希望${name}继续努力，取得更大进步！`
+  // 检查是否已登录
+  const code = activationCode.value
+  if (!code) {
+    showToast('请先登录', 'error')
+    return
+  }
+
+  student.hasError = false
+  student.isGenerating = true
+
+  try {
+    // 构建提示词
+    const genderText = student.gender === '男' ? '他' : '她'
+    const template = allPrompts[student.style] || defaultPrompt
+    const prompt = renderPrompt(template, {
+      name: student.name,
+      tags: student.tags.join('、'),
+      gender: genderText
+    })
+
+    // 调用真实 API 生成评语
+    const result = await generateComment({
+      code: code,
+      prompt: prompt,
+      studentInfo: {
+        name: student.name,
+        gender: student.gender,
+        tags: student.tags
+      }
+    })
+
+    if (result.success) {
+      student.comment = result.comment
+      quota.value = result.remainingQuota
+      updateLocalQuota(result.remainingQuota)
+      showToast(`评语生成成功，剩余额度：${quota.value} 次`, 'success')
+    } else {
+      throw new Error(result.error || '生成失败')
+    }
+  } catch (error) {
+    // 生成失败，不扣除额度
+    const errorMsg = error instanceof Error ? error.message : '评语生成失败'
+    showToast(errorMsg, 'error')
+    student.hasError = true
+    student.comment = '生成失败，请重试'
+  } finally {
+    student.isGenerating = false
+  }
 }
 
 const getStyleDescription = (style: string): string => {
@@ -360,19 +439,90 @@ const generateAllComments = async () => {
     return
   }
 
-  showToast(`开始生成 ${validStudents.length} 条评语${invalidStudents.length > 0 ? `，跳过 ${invalidStudents.length} 条信息不足的记录` : ''}`, 'info')
-
-  for (const student of validStudents) {
-    student.hasError = false
-    student.isGenerating = true
-    await new Promise(resolve => setTimeout(resolve, 2000))
-
-    const genderText = student.gender === '男' ? '他' : '她'
-    student.comment = generateCommentByStyle(student, genderText)
-    student.isGenerating = false
+  // 检查额度是否足够
+  if (quota.value < validStudents.length) {
+    showToast(`额度不足！需要 ${validStudents.length} 次，当前剩余 ${quota.value} 次`, 'error')
+    return
   }
 
-  showToast('所有评语生成完成', 'success')
+  // 检查是否已登录
+  const code = activationCode.value
+  if (!code) {
+    showToast('请先登录', 'error')
+    return
+  }
+
+  showToast(`开始生成 ${validStudents.length} 条评语${invalidStudents.length > 0 ? `，跳过 ${invalidStudents.length} 条信息不足的记录` : ''}`, 'info')
+
+  // 创建请求队列
+  const queue = new RequestQueue(800) // 每个请求间隔800ms
+
+  // 添加所有任务到队列
+  validStudents.forEach(student => {
+    queue.addTask({
+      id: student.id,
+      execute: async () => {
+        student.hasError = false
+        student.isGenerating = true
+
+        try {
+          // 构建提示词
+          const genderText = student.gender === '男' ? '他' : '她'
+          const template = allPrompts[student.style] || defaultPrompt
+          const prompt = renderPrompt(template, {
+            name: student.name,
+            tags: student.tags.join('、'),
+            gender: genderText
+          })
+
+          // 调用 API
+          const result = await generateComment({
+            code: code,
+            prompt: prompt,
+            studentInfo: {
+              name: student.name,
+              gender: student.gender,
+              tags: student.tags
+            }
+          })
+
+          if (result.success) {
+            student.comment = result.comment
+            quota.value = result.remainingQuota
+            updateLocalQuota(result.remainingQuota)
+            return { success: true, studentName: student.name }
+          } else {
+            throw new Error(result.error || '生成失败')
+          }
+        } catch (error) {
+          student.hasError = true
+          student.comment = '生成失败，请重试'
+          throw error
+        } finally {
+          student.isGenerating = false
+        }
+      }
+    })
+  })
+
+  // 进度回调
+  queue.onProgress = (current, total) => {
+    console.log(`批量生成进度: ${current}/${total}`)
+  }
+
+  // 完成回调
+  queue.onComplete = (results, errors) => {
+    const successCount = results.size
+    const failCount = errors.size
+
+    showToast(
+      `评语生成完成！成功 ${successCount} 条${failCount > 0 ? `，失败 ${failCount} 条` : ''}，剩余额度：${quota.value} 次`,
+      successCount > 0 ? 'success' : 'error'
+    )
+  }
+
+  // 开始执行队列
+  await queue.start()
 }
 
 const importExcel = () => {
@@ -622,7 +772,8 @@ const clearCustomTags = (stage: SchoolStage) => {
 </script>
 
 <template>
-  <div class="h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex overflow-hidden">
+  <LoginView v-if="!isActivated" @activated="handleActivated" />
+  <div v-else class="h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex overflow-hidden">
     <!-- 左侧边栏 (占满整个左侧高度) -->
     <div
       :class="[
@@ -656,6 +807,15 @@ const clearCustomTags = (stage: SchoolStage) => {
           <span class="font-bold text-green-400 text-sm">{{ quota }}</span>
           <span class="text-slate-300 text-xs">次</span>
         </div>
+
+        <!-- 退出登录按钮 -->
+        <button
+          @click="handleLogout"
+          class="mt-2 w-full flex items-center justify-center gap-2 px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-300 hover:text-red-200 rounded-lg border border-red-400/30 transition-all duration-200 text-xs"
+        >
+          <LogOut :size="14" />
+          <span>退出登录</span>
+        </button>
       </div>
 
       <!-- 侧边栏切换按钮 -->
@@ -820,27 +980,31 @@ const clearCustomTags = (stage: SchoolStage) => {
           </div>
 
           <!-- 表格卡片列表 -->
-          <div class="flex-1 overflow-auto p-4">
-            <!-- 表头标签式 -->
-            <div class="grid grid-cols-[10%_8%_18%_12%_10%_42%] gap-2 mb-4 text-sm text-[#64748b] font-medium px-4">
-              <div>姓名</div>
-              <div>性别</div>
-              <div>表现/性格标签</div>
-              <div>
-                <div class="flex items-center gap-1">
-                  评语风格
-                  <Tooltip content="单独设置后不受全局影响">
-                    <button class="text-[#1e3a5f]">
-                      <Info :size="12" class="h-3 w-3" />
-                    </button>
-                  </Tooltip>
+          <div class="flex-1 flex flex-col overflow-hidden">
+            <!-- 固定表头区域 -->
+            <div class="bg-white border-b border-slate-200 px-4 py-3">
+              <div class="grid grid-cols-[10%_8%_18%_12%_10%_42%] gap-2 text-sm text-[#64748b] font-medium">
+                <div>姓名</div>
+                <div>性别</div>
+                <div>表现/性格标签</div>
+                <div>
+                  <div class="flex items-center gap-1">
+                    评语风格
+                    <Tooltip content="单独设置后不受全局影响">
+                      <button class="text-[#1e3a5f]">
+                        <Info :size="12" class="h-3 w-3" />
+                      </button>
+                    </Tooltip>
+                  </div>
                 </div>
+                <div>操作</div>
+                <div>评语内容</div>
               </div>
-              <div>操作</div>
-              <div>评语内容</div>
             </div>
 
-            <!-- 学生卡片列表 -->
+            <!-- 可滚动内容区域 -->
+            <div class="flex-1 overflow-auto p-4">
+              <!-- 学生卡片列表 -->
               <div class="space-y-3">
                 <div
                   v-for="(student, index) in students"
@@ -893,16 +1057,19 @@ const clearCustomTags = (stage: SchoolStage) => {
                       <button
                         @click="toggleTagDropdown(student.id)"
                         class="text-xs text-[#1e3a5f] hover:text-[#2d4a6f] flex items-center gap-1"
+                        ref="tagButton"
                       >
                         <Plus :size="12" />
                         <span>添加标签</span>
                       </button>
 
-                      <!-- 下拉菜单 -->
-                      <div
-                        v-if="tagDropdownOpen[student.id]"
-                        class="absolute top-full left-0 mt-1 w-64 bg-white border border-[#e2e8f0] rounded-lg shadow-lg z-20 max-h-64 overflow-hidden flex flex-col"
-                      >
+                      <!-- 下拉菜单 - 使用 Teleport 传送到 body -->
+                      <Teleport to="body">
+                        <div
+                          v-if="tagDropdownOpen[student.id]"
+                          class="fixed w-64 bg-white border border-[#e2e8f0] rounded-lg shadow-lg z-[1000] max-h-64 overflow-hidden flex flex-col"
+                          :style="{ top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }"
+                        >
                         <!-- 搜索框 -->
                         <div class="p-2 border-b border-[#e2e8f0]">
                           <input
@@ -961,12 +1128,13 @@ const clearCustomTags = (stage: SchoolStage) => {
                         </div>
                       </div>
 
-                      <!-- 点击外部关闭下拉菜单 -->
+                      <!-- 点击外部关闭下拉菜单 - 遮罩层 -->
                       <div
                         v-if="tagDropdownOpen[student.id]"
                         @click="tagDropdownOpen[student.id] = false"
-                        class="fixed inset-0 z-10"
+                        class="fixed inset-0 z-[999]"
                       ></div>
+                    </Teleport>
                     </div>
                   </div>
 
@@ -1068,10 +1236,10 @@ const clearCustomTags = (stage: SchoolStage) => {
               </div>
             </div>
           </div>
+          </div>
         </div>
 
       </div>
-    </div>
 
     <!-- 底部固定工具栏 (Fixed) -->
     <div class="fixed bottom-0 left-0 right-0 z-50 border-t border-[#e2e8f0] bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/80 no-print">
@@ -1258,7 +1426,6 @@ const clearCustomTags = (stage: SchoolStage) => {
             </div>
           </div>
         </div>
-      </div>
     </Transition>
   </div>
 </template>
