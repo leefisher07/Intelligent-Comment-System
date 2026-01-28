@@ -17,33 +17,43 @@ export interface ActivationVerifyRequest {
 }
 
 export interface ActivationVerifyResponse {
-  valid: boolean
-  remainingQuota?: number
-  activatedAt?: string | null
+  success: boolean
+  data?: {
+    code: string
+    quota: number
+    totalQuota: number
+    expireAt: string
+  }
   message?: string
 }
 
 export interface QuotaCheckResponse {
-  remainingQuota: number
-  activatedAt?: string
-  lastUsedAt?: string
+  success: boolean
+  data?: {
+    code: string
+    quota: number
+    totalQuota: number
+    expireAt: string
+  }
+  message?: string
 }
 
 export interface GenerateCommentRequest {
   code: string
-  prompt: string
-  studentInfo: {
-    name: string
-    gender: string
-    tags: string[]
-  }
+  name: string
+  gender: string
+  tags: string
+  wordLimit: number
+  segment: string
+  style_key: string
 }
 
 export interface GenerateCommentResponse {
   success: boolean
-  comment: string
-  remainingQuota: number
-  error?: string
+  data?: {
+    content: string
+  }
+  message?: string
 }
 
 // ========== API 函数 ==========
@@ -55,7 +65,7 @@ export async function verifyActivationCode(
   code: string
 ): Promise<ActivationVerifyResponse> {
   try {
-    const response = await fetch(`${API_BASE_URL}/activation/verify`, {
+    const response = await fetch(`${API_BASE_URL}/auth/check`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code })
@@ -77,7 +87,11 @@ export async function verifyActivationCode(
  */
 export async function checkQuota(code: string): Promise<QuotaCheckResponse> {
   try {
-    const response = await fetch(`${API_BASE_URL}/quota/check?code=${encodeURIComponent(code)}`)
+    const response = await fetch(`${API_BASE_URL}/auth/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    })
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`)
@@ -97,7 +111,7 @@ export async function generateComment(
   request: GenerateCommentRequest
 ): Promise<GenerateCommentResponse> {
   try {
-    const response = await fetch(`${API_BASE_URL}/comment/generate`, {
+    const response = await fetch(`${API_BASE_URL}/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request)
@@ -106,7 +120,7 @@ export async function generateComment(
     const data = await response.json()
 
     if (!response.ok) {
-      throw new Error(data.error || `HTTP ${response.status}`)
+      throw new Error(data.message || `HTTP ${response.status}`)
     }
 
     return data
@@ -124,17 +138,15 @@ export async function generateComment(
  */
 export async function testConnection(): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE_URL.replace('/api', '')}/health`, {
-      method: 'GET',
-      headers: { 'Content-Type': 'application/json' }
+    const response = await fetch('http://8.134.89.239:3001/', {
+      method: 'GET'
     })
 
     if (!response.ok) {
       return false
     }
 
-    const data = await response.json()
-    return data.status === 'ok'
+    return true
   } catch (error) {
     console.error('[API] 连接测试失败:', error)
     return false

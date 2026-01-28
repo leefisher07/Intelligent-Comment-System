@@ -115,7 +115,7 @@ const handleActivate = async () => {
     // 调用API验证激活码
     const result = await verifyActivationCode(activationCode.value.trim())
 
-    if (!result.valid) {
+    if (!result.success) {
       errorMessage.value = result.message || '激活码无效，请检查后重试'
       return
     }
@@ -123,13 +123,13 @@ const handleActivate = async () => {
     // 保存激活信息
     saveActivation({
       activationCode: activationCode.value.trim(),
-      remainingQuota: result.remainingQuota || 500,
-      activatedAt: result.activatedAt || new Date().toISOString(),
+      remainingQuota: result.data?.quota || 500,
+      activatedAt: result.data?.expireAt || new Date().toISOString(),
       lastUsedAt: new Date().toISOString()
     })
 
     // 触发激活成功事件
-    emit('activated', result.remainingQuota || 500)
+    emit('activated', result.data?.quota || 500)
 
   } catch (error) {
     console.error('激活失败:', error)

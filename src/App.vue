@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
-import { Plus, Trash2, FileDown, FileUp, Printer, X, RefreshCw, Sparkles, Info, Settings, ChevronDown, ChevronUp, LogOut } from 'lucide-vue-next'
+import { Plus, Trash2, FileDown, FileUp, Printer, X, RefreshCw, Sparkles, Info, Settings, ChevronDown, ChevronUp, LogOut, Download } from 'lucide-vue-next'
 import * as XLSX from 'xlsx'
 import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
@@ -8,6 +8,7 @@ import LoginView from './components/LoginView.vue'
 import { allPrompts, defaultPrompt, renderPrompt } from './config/prompts'
 import { generateComment, checkQuota } from './utils/api'
 import { RequestQueue } from './utils/requestQueue'
+import { downloadTemplate } from './utils/excelTemplate'
 import { getActivation, getActivationCode, updateQuota as updateLocalQuota, clearActivation, isActivated as checkActivated } from './utils/activation'
 
 type SchoolStage = 'kindergarten' | 'primary' | 'middle'
@@ -340,6 +341,17 @@ const validateStudent = (student: Student): boolean => {
   return !!(student.name && student.gender && student.tags.length > 0)
 }
 
+// 清理评语中的 Markdown 格式符号
+const cleanMarkdown = (text: string): string => {
+  return text
+    .replace(/\*\*(.*?)\*\*/g, '$1')  // 移除加粗 **text**
+    .replace(/\*(.*?)\*/g, '$1')      // 移除斜体 *text*
+    .replace(/__(.*?)__/g, '$1')      // 移除加粗 __text__
+    .replace(/_(.*?)_/g, '$1')        // 移除斜体 _text_
+    .replace(/`(.*?)`/g, '$1')        // 移除代码 `text`
+    .trim()
+}
+
 const generateSingleComment = async (student: Student) => {
   // 验证信息是否完整
   if (!validateStudent(student)) {
@@ -382,21 +394,21 @@ const generateSingleComment = async (student: Student) => {
     // 调用真实 API 生成评语
     const result = await generateComment({
       code: code,
-      prompt: prompt,
-      studentInfo: {
-        name: student.name,
-        gender: student.gender,
-        tags: student.tags
-      }
+      name: student.name,
+      gender: student.gender,
+      tags: student.tags.join('、'),
+      wordLimit: wordCount.value,
+      segment: schoolStage.value,
+      style_key: student.style
     })
 
     if (result.success) {
-      student.comment = result.comment
-      quota.value = result.remainingQuota
-      updateLocalQuota(result.remainingQuota)
+      student.comment = cleanMarkdown(result.data?.content || '')
+      quota.value = quota.value - 1  // 本地扣减额度
+      updateLocalQuota(quota.value)
       showToast(`评语生成成功，剩余额度：${quota.value} 次`, 'success')
     } else {
-      throw new Error(result.error || '生成失败')
+      throw new Error(result.message || '生成失败')
     }
   } catch (error) {
     // 生成失败，不扣除额度
@@ -478,21 +490,21 @@ const generateAllComments = async () => {
           // 调用 API
           const result = await generateComment({
             code: code,
-            prompt: prompt,
-            studentInfo: {
-              name: student.name,
-              gender: student.gender,
-              tags: student.tags
-            }
+            name: student.name,
+            gender: student.gender,
+            tags: student.tags.join('、'),
+            wordLimit: wordCount.value,
+            segment: schoolStage.value,
+            style_key: student.style
           })
 
           if (result.success) {
-            student.comment = result.comment
-            quota.value = result.remainingQuota
-            updateLocalQuota(result.remainingQuota)
+            student.comment = cleanMarkdown(result.data?.content || '')
+            quota.value = quota.value - 1  // 本地扣减额度
+            updateLocalQuota(quota.value)
             return { success: true, studentName: student.name }
           } else {
-            throw new Error(result.error || '生成失败')
+            throw new Error(result.message || '生成失败')
           }
         } catch (error) {
           student.hasError = true
@@ -534,24 +546,64 @@ const importExcel = () => {
     if (file) {
       const reader = new FileReader()
       reader.onload = (event) => {
-        const data = new Uint8Array(event.target?.result as ArrayBuffer)
-        const workbook = XLSX.read(data, { type: 'array' })
-        const firstSheet = workbook.Sheets[workbook.SheetNames[0]]
-        const jsonData = XLSX.utils.sheet_to_json(firstSheet)
+        try {
+          const data = new Uint8Array(event.target?.result as ArrayBuffer)
+          const workbook = XLSX.read(data, { type: 'array' })
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]]
+          const jsonData = XLSX.utils.sheet_to_json(firstSheet)
 
-        students.value = jsonData.map((row: any, index) => ({
-          id: Date.now() + index,
-          name: row['姓名'] || '',
-          gender: row['性别'] || '',
-          tags: row['表现/性格标签'] ? row['表现/性格标签'].split(',') : [],
-          style: globalStyle.value,
-          comment: row['评语内容'] || '等待生成...',
-          isGenerating: false,
-          isException: false,
-          hasError: false
-        }))
+          // ========== 需求1：过滤无效数据行 ==========
+          const validData = jsonData.filter((row: any) => {
+            // 1. 检查必填字段（姓名和性别）
+            if (!row['姓名'] || !row['性别']) {
+              return false
+            }
 
-        showToast(`成功导入 ${jsonData.length} 条学生信息`, 'success')
+            // 2. 过滤说明行（姓名字段包含特定关键词）
+            const invalidKeywords = ['说明', '填写', '注意', '备注', 'Note', '示例', '：']
+            const name = String(row['姓名']).trim()
+            if (invalidKeywords.some(keyword => name.includes(keyword))) {
+              return false
+            }
+
+            // 3. 过滤纯数字姓名（可能是行号）
+            if (/^\d+$/.test(name)) {
+              return false
+            }
+
+            return true
+          })
+
+          // 转换为学生对象
+          const newStudents = validData.map((row: any, index) => ({
+            id: Date.now() + index,
+            name: row['姓名'] || '',
+            gender: row['性别'] || '',
+            // ========== 优化2：标签分隔符兼容 ==========
+            tags: row['表现/性格标签']
+              ? row['表现/性格标签'].split(/[,，、;；]/).map((t: string) => t.trim()).filter((t: string) => t)
+              : [],
+            style: globalStyle.value,
+            comment: row['评语内容'] || '等待生成...',
+            isGenerating: false,
+            isException: false,
+            hasError: false
+          }))
+
+          // ========== 需求2：追加导入模式 ==========
+          if (students.value.length > 0) {
+            // 场景A：已有数据，追加到末尾
+            students.value = [...students.value, ...newStudents]
+            showToast(`成功追加 ${newStudents.length} 条学生信息`, 'success')
+          } else {
+            // 场景B：无数据，直接添加
+            students.value = newStudents
+            showToast(`成功导入 ${newStudents.length} 条学生信息`, 'success')
+          }
+        } catch (error) {
+          console.error('导入失败:', error)
+          showToast('Excel 导入失败，请检查文件格式', 'error')
+        }
       }
       reader.readAsArrayBuffer(file)
     }
@@ -574,6 +626,17 @@ const exportExcel = () => {
   XLSX.writeFile(wb, '学生评语.xlsx')
 
   showToast('成功导出 Excel 文件', 'success')
+}
+
+// 下载模板
+const handleDownloadTemplate = () => {
+  try {
+    downloadTemplate(schoolStage.value)
+    showToast('模板下载成功，请在模板中填写学生信息后导入', 'success')
+  } catch (error) {
+    console.error('模板下载失败:', error)
+    showToast('模板下载失败，请重试', 'error')
+  }
 }
 
 const printPreview = () => {
@@ -987,16 +1050,7 @@ const clearCustomTags = (stage: SchoolStage) => {
                 <div>姓名</div>
                 <div>性别</div>
                 <div>表现/性格标签</div>
-                <div>
-                  <div class="flex items-center gap-1">
-                    评语风格
-                    <Tooltip content="单独设置后不受全局影响">
-                      <button class="text-[#1e3a5f]">
-                        <Info :size="12" class="h-3 w-3" />
-                      </button>
-                    </Tooltip>
-                  </div>
-                </div>
+                <div>评语风格</div>
                 <div>操作</div>
                 <div>评语内容</div>
               </div>
@@ -1251,6 +1305,13 @@ const clearCustomTags = (stage: SchoolStage) => {
         >
           <FileDown :size="16" />
           导入 Excel
+        </button>
+        <button
+          @click="handleDownloadTemplate"
+          class="flex items-center gap-2 px-4 py-2 text-sm border border-sky-500 text-sky-600 rounded-lg hover:bg-sky-50 transition-colors h-9 bg-white"
+        >
+          <Download :size="16" />
+          模板下载
         </button>
         <button
           @click="exportExcel"
